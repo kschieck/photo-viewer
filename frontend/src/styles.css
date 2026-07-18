@@ -131,6 +131,15 @@ body {
     transform: translateX(-50%);
 }
 
+#hide-tags-label {
+    position: absolute;
+    bottom: 70px;
+    left: 50%;
+    transform: translateX(-50%);
+    cursor: pointer;
+    user-select: none;
+}
+
 #focused-view button {
     margin: 5px;
 }

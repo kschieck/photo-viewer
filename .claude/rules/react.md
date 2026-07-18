@@ -21,3 +21,7 @@ paths: "frontend/src/**/*.js"
   Don't add either unless asked.
 - Keep event handlers colocated with the component that owns the state they
   update, matching the existing `handleTagClick`/`handleSearch`/etc. style.
+- Persist small client-only UI preferences (e.g. a display toggle) with
+  `localStorage`, read directly in `useState`'s initializer — no cookie
+  library, no server round-trip. See `hideTags` in `FocusView` for the
+  pattern.

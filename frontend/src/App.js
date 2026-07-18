@@ -113,6 +113,14 @@ function FocusView({ image, onCloseClick, onNextClick }) {
     if (!image) return <></>;
 
     const [tagsData, setTagsData] = useState({ tags: [], forImage: -1 });
+    const [hideTags, setHideTags] = useState(
+        localStorage.getItem("hideTags") === "true"
+    );
+
+    function onHideTagsChange(e) {
+        setHideTags(e.target.checked);
+        localStorage.setItem("hideTags", e.target.checked);
+    }
 
     const [prevImage, setPrevImage] = useState(image);
     if (prevImage !== image) {
@@ -197,7 +205,7 @@ function FocusView({ image, onCloseClick, onNextClick }) {
                     <br />
                     {image.dateTaken}
                 </div>
-                <div className="tags">{tagRenderers}</div>
+                {!hideTags && <div className="tags">{tagRenderers}</div>}
             </div>
             <button
                 className="nav-buttons"
@@ -213,7 +221,17 @@ function FocusView({ image, onCloseClick, onNextClick }) {
             >
                 Next &#8250;
             </button>
-            <AddTagForm imageId={image.id} onTagsAdded={onImageTagsAdded} />
+            <label id="hide-tags-label">
+                <input
+                    type="checkbox"
+                    checked={hideTags}
+                    onChange={onHideTagsChange}
+                />
+                Hide tags
+            </label>
+            {!hideTags && (
+                <AddTagForm imageId={image.id} onTagsAdded={onImageTagsAdded} />
+            )}
         </div>
     );
 }
