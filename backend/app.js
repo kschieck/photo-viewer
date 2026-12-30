@@ -105,6 +105,7 @@ CREATE TABLE IF NOT EXISTS tags (
     imageId INTEGER NOT NULL,
     tag TEXT NOT NULL,
     dateAdded DATETIME DEFAULT CURRENT_TIMESTAMP,
+    pending INTEGER NOT NULL DEFAULT 0,
     UNIQUE(imageId, tag),
     FOREIGN KEY (imageId) REFERENCES images(id) ON DELETE CASCADE
 );
@@ -112,6 +113,19 @@ CREATE TABLE IF NOT EXISTS tags (
 
 db.exec(createTables, (err) => {
     if (err) console.error("Error creating tables:", err.message);
+
+    // Existing databases predate the `pending` column; CREATE TABLE IF NOT
+    // EXISTS doesn't alter already-created tables, so add it explicitly.
+    db.run(
+        "ALTER TABLE tags ADD COLUMN pending INTEGER NOT NULL DEFAULT 0",
+        (err) => {
+            if (err && !err.message.includes("duplicate column name")) {
+                console.error("Error adding pending column:", err.message);
+                process.exit(1);
+            }
+            startServer();
+        }
+    );
 });
 
 // Middleware
@@ -143,13 +157,17 @@ function parseDateFromFilename(filename) {
 }
 
 // add an array of tags to an image
-function addImageTags(id, tags, callback) {
+function addImageTags(id, tags, pending, callback) {
     if (tags.length == 0) {
         callback();
         return;
     }
+    // Adding a tag approves an existing pending one, but a pending tag never
+    // downgrades one that is already approved
     const insertTags = db.prepare(
-        "INSERT OR IGNORE INTO tags (imageId, tag) VALUES (?, ?)"
+        `INSERT INTO tags (imageId, tag, pending) VALUES (?, ?, ?)
+         ON CONFLICT(imageId, tag) DO UPDATE SET pending = 0
+         WHERE excluded.pending = 0`
     );
     tags.forEach((tag) => {
         tag = tag
@@ -158,7 +176,7 @@ function addImageTags(id, tags, callback) {
             .replace(/[^a-z0-9\-\s]/g, "")
             .replace(/\s/g, "-");
         if (tag.length > 0) {
-            insertTags.run(id, tag, (err) => {
+            insertTags.run(id, tag, pending ? 1 : 0, (err) => {
                 if (err) {
                     console.error("Error inserting tag:", err.message);
                 }
@@ -242,6 +260,7 @@ function registerFile(filePath) {
                                 addImageTags(
                                     lastID,
                                     [...folderNames, ...TypeTags],
+                                    false,
                                     () => {}
                                 );
                             }
@@ -364,11 +383,9 @@ app.get("/api/images/month", (req, res) => {
     const { month } = req.query;
 
     if (!month || isNaN(month) || month < 1 || month > 12) {
-        return res
-            .status(400)
-            .json({
-                error: "Invalid month. Please provide a number between 1 and 12.",
-            });
+        return res.status(400).json({
+            error: "Invalid month. Please provide a number between 1 and 12.",
+        });
     }
 
     // Zero-pad the month if it's a single digit (e.g., '10' for October)
@@ -401,9 +418,9 @@ app.get("/api/images/tags", (req, res) => {
     const placeholders = tags.map(() => "?").join(", ");
 
     db.all(
-        `SELECT DISTINCT images.* FROM images 
-         JOIN tags ON images.id = tags.imageId 
-         WHERE tags.tag IN (${placeholders})
+        `SELECT DISTINCT images.* FROM images
+         JOIN tags ON images.id = tags.imageId
+         WHERE tags.pending = 0 AND tags.tag IN (${placeholders})
          ORDER BY images.dateTaken ASC`,
         tags,
         (err, rows) => {
@@ -457,18 +474,22 @@ app.get("/api/images/filter", (req, res) => {
     // Include images containing at least one of the includeTags
     if (includeTagsArray.length > 0) {
         query += ` AND images.id IN (
-            SELECT imageId 
-            FROM tags 
-            WHERE tag IN (${includeTagsArray.map(() => "?").join(",")})
+            SELECT imageId
+            FROM tags
+            WHERE pending = 0 AND tag IN (${includeTagsArray
+                .map(() => "?")
+                .join(",")})
         )`;
     }
 
     // Exclude images containing any of the excludeTags
     if (excludeTagsArray.length > 0) {
         query += ` AND images.id NOT IN (
-            SELECT imageId 
-            FROM tags 
-            WHERE tag IN (${excludeTagsArray.map(() => "?").join(",")})
+            SELECT imageId
+            FROM tags
+            WHERE pending = 0 AND tag IN (${excludeTagsArray
+                .map(() => "?")
+                .join(",")})
         )`;
     }
 
@@ -478,9 +499,9 @@ app.get("/api/images/filter", (req, res) => {
             .map(
                 () => `
                 AND images.id IN (
-                    SELECT imageId 
-                    FROM tags 
-                    WHERE tag = ?
+                    SELECT imageId
+                    FROM tags
+                    WHERE pending = 0 AND tag = ?
                 )
             `
             )
@@ -509,31 +530,60 @@ app.get("/api/images/filter", (req, res) => {
     });
 });
 
-// Get tags for a specific image
+// Get tags for a specific image (both approved and pending)
 app.get("/api/images/:id/tags", (req, res) => {
     const { id } = req.params;
 
-    db.all("SELECT tag FROM tags WHERE imageId = ?", [id], (err, rows) => {
-        if (err) {
-            res.status(500).json({ error: "Database error" });
-        } else {
-            const tags = rows.map((row) => row.tag);
-            res.json(tags);
+    db.all(
+        "SELECT tag, pending FROM tags WHERE imageId = ?",
+        [id],
+        (err, rows) => {
+            if (err) {
+                res.status(500).json({ error: "Database error" });
+            } else {
+                const tags = rows.map((row) => ({
+                    tag: row.tag,
+                    pending: !!row.pending,
+                }));
+                res.json(tags);
+            }
         }
-    });
+    );
 });
 
 // Add tags to an image
 app.post("/api/images/:id/tags", (req, res) => {
     const { id } = req.params;
-    const { tags } = req.body;
+    const { tags, pending } = req.body;
 
     if (!Array.isArray(tags)) {
         return res.status(400).json({ error: "Tags must be an array" });
     }
 
-    addImageTags(id, tags, () =>
+    addImageTags(id, tags, !!pending, () =>
         res.status(200).send("Tags added successfully (duplicates ignored)")
+    );
+});
+
+// Approve a pending tag
+app.post("/api/images/:id/tags/approve", (req, res) => {
+    const { id } = req.params;
+    const { tag } = req.body;
+
+    if (!tag) {
+        return res.status(400).json({ error: "Tag must be provided" });
+    }
+
+    db.run(
+        "UPDATE tags SET pending = 0 WHERE imageId = ? AND tag = ?",
+        [id, tag],
+        (err) => {
+            if (err) {
+                res.status(500).json({ error: "Database error" });
+            } else {
+                res.status(200).send("Tag approved successfully");
+            }
+        }
     );
 });
 
@@ -562,7 +612,7 @@ app.delete("/api/images/:id/tags", (req, res) => {
 // Get all distinct tags
 app.get("/api/tags", (req, res) => {
     db.all(
-        "SELECT tag, COUNT(id) FROM tags GROUP BY tag ORDER BY COUNT(id) DESC",
+        "SELECT tag, COUNT(id) FROM tags WHERE pending = 0 GROUP BY tag ORDER BY COUNT(id) DESC",
         [],
         (err, rows) => {
             if (err) {
@@ -580,7 +630,7 @@ app.get("/api/images/no-tags", (req, res) => {
     const query = `
         SELECT images.*
         FROM images
-        LEFT JOIN tags ON images.id = tags.imageId
+        LEFT JOIN tags ON images.id = tags.imageId AND tags.pending = 0
         WHERE tags.imageId IS NULL
         ORDER BY images.dateTaken ASC
     `;
@@ -595,9 +645,11 @@ app.get("/api/images/no-tags", (req, res) => {
     });
 });
 
-// Initialize the database and start the watcher
-app.listen(PORT, async () => {
-    await validateDatabaseAndFiles();
-    watchDirectory();
-    console.log(`Server is running on http://localhost:${PORT}`);
-});
+// Index existing files and start the watcher (called once the schema is ready)
+function startServer() {
+    app.listen(PORT, async () => {
+        await validateDatabaseAndFiles();
+        watchDirectory();
+        console.log(`Server is running on http://localhost:${PORT}`);
+    });
+}
