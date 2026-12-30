@@ -85,6 +85,28 @@ function SelectableTag({
     );
 }
 
+function PendingTag({ tag, onApprove, onDeny }) {
+    return (
+        <div className="tag pending">
+            {tag}
+            <button
+                className="tag-action approve"
+                onClick={onApprove}
+                title="Approve tag"
+            >
+                &#10003;
+            </button>
+            <button
+                className="tag-action deny"
+                onClick={onDeny}
+                title="Deny tag"
+            >
+                &#10005;
+            </button>
+        </div>
+    );
+}
+
 function ExpandableContainer({ children }) {
     const [isOpen, setIsOpen] = useState(false);
 
@@ -139,12 +161,7 @@ function FocusView({ image, onCloseClick, onNextClick }) {
 
     function removeTag(tag) {
         let newTagsData = { ...tagsData };
-        let newTags = tagsData.tags.slice();
-        let index = newTags.indexOf(tag);
-        if (index >= 0) {
-            newTags.splice(index, 1);
-        }
-        newTagsData.tags = newTags;
+        newTagsData.tags = tagsData.tags.filter((t) => t.tag !== tag);
         setTagsData(newTagsData);
 
         fetch(`/api/images/${image.id}/tags`, {
@@ -154,24 +171,79 @@ function FocusView({ image, onCloseClick, onNextClick }) {
         });
     }
 
+    function setTagPending(tag, pending) {
+        setTagsData((prev) =>
+            prev.forImage !== image.id
+                ? prev
+                : {
+                      ...prev,
+                      tags: prev.tags.map((t) =>
+                          t.tag === tag ? { ...t, pending } : t
+                      ),
+                  }
+        );
+    }
+
+    function approveTag(tag) {
+        setTagPending(tag, false);
+
+        fetch(`/api/images/${image.id}/tags/approve`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ tag }),
+        })
+            .then((response) => {
+                if (!response.ok) {
+                    throw new Error(`Failed to approve tag: ${tag}`);
+                }
+            })
+            .catch((error) => {
+                console.error(error);
+                setTagPending(tag, true);
+            });
+    }
+
     function onImageTagsAdded(tags) {
         let newTagsData = { ...tagsData };
-        let newTags = [...new Set([...tagsData.tags, ...tags])];
-        newTagsData.tags = newTags;
+        let existingTags = new Set(tagsData.tags.map((t) => t.tag));
+        let addedTags = tags
+            .filter((tag) => !existingTags.has(tag))
+            .map((tag) => ({ tag, pending: false }));
+        newTagsData.tags = [
+            ...tagsData.tags.map((t) =>
+                tags.includes(t.tag) ? { ...t, pending: false } : t
+            ),
+            ...addedTags,
+        ];
         setTagsData(newTagsData);
     }
 
-    let tagRenderers =
+    let approvedTags =
         tagsData.forImage !== image.id
-            ? null
-            : tagsData.tags.map((tag) => (
-                  <SelectableTag
-                      key={tag}
-                      tag={tag}
-                      handleClick={() => removeTag(tag)}
-                      grey={true}
-                  />
-              ));
+            ? []
+            : tagsData.tags.filter((t) => !t.pending);
+    let pendingTags =
+        tagsData.forImage !== image.id
+            ? []
+            : tagsData.tags.filter((t) => t.pending);
+
+    let tagRenderers = approvedTags.map(({ tag }) => (
+        <SelectableTag
+            key={tag}
+            tag={tag}
+            handleClick={() => removeTag(tag)}
+            grey={true}
+        />
+    ));
+
+    let pendingTagRenderers = pendingTags.map(({ tag }) => (
+        <PendingTag
+            key={tag}
+            tag={tag}
+            onApprove={() => approveTag(tag)}
+            onDeny={() => removeTag(tag)}
+        />
+    ));
 
     const imageRegex = /\.(jpe?g|png|gif|bmp|webp|tiff|heic|avif)$/i;
     const videoRegex = /\.(mp4|mkv|mov|avi|wmv|flv|webm|mpeg|mpg)$/i;
@@ -205,7 +277,12 @@ function FocusView({ image, onCloseClick, onNextClick }) {
                     <br />
                     {image.dateTaken}
                 </div>
-                {!hideTags && <div className="tags">{tagRenderers}</div>}
+                {!hideTags && (
+                    <div className="tags">
+                        {tagRenderers}
+                        {pendingTagRenderers}
+                    </div>
+                )}
             </div>
             <button
                 className="nav-buttons"
@@ -243,7 +320,15 @@ function AddTagForm({ onTagsAdded, imageId }) {
         const values = Object.fromEntries(formData.entries());
         let newTags = values["new-tags"]
             .split(",")
-            .map((t) => t.toLowerCase().trim());
+            .map((t) =>
+                // Match the backend's normalization so existing tags are found
+                t
+                    .toLowerCase()
+                    .trim()
+                    .replace(/[^a-z0-9\-\s]/g, "")
+                    .replace(/\s/g, "-")
+            )
+            .filter(Boolean);
 
         fetch(`/api/images/${imageId}/tags`, {
             method: "POST",

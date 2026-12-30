@@ -40,6 +40,32 @@ body {
     color: white;
 }
 
+.tag.pending {
+    background-color: transparent;
+    border: 1px dashed #ffc107;
+    color: #ffc107;
+    cursor: default;
+}
+
+.tag-action {
+    margin-left: 6px;
+    padding: 0 4px;
+    border: none;
+    border-radius: 3px;
+    cursor: pointer;
+    font-size: 0.8em;
+}
+
+.tag-action.approve {
+    background-color: #28a745;
+    color: white;
+}
+
+.tag-action.deny {
+    background-color: #ff5733;
+    color: black;
+}
+
 .form-group {
     margin-bottom: 1rem;
 }
