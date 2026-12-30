@@ -645,6 +645,55 @@ app.get("/api/images/no-tags", (req, res) => {
     });
 });
 
+// Returns why an image's stored date is suspect, or null if it looks correct
+function getDateIssue(image) {
+    if (!moment(image.dateTaken, moment.ISO_8601, true).isValid()) {
+        return "invalid-date";
+    }
+
+    const filenameDate = parseDateFromFilename(
+        path.basename(image.relativePath)
+    );
+    if (!filenameDate) {
+        // registerFile fell back to the file's last modified time
+        return "filename-not-parsed";
+    }
+
+    return moment(filenameDate).isSame(image.dateTaken)
+        ? null
+        : "filename-mismatch";
+}
+
+// Audit stored dates, returning only the images with a suspect date
+app.get("/api/images/date-audit", (req, res) => {
+    const suspectImages = [];
+    let rowError = null;
+
+    // db.each avoids loading the whole table into memory on the Pi
+    db.each(
+        "SELECT * FROM images ORDER BY relativePath ASC",
+        [],
+        (err, row) => {
+            if (err) {
+                rowError = err;
+                return;
+            }
+            const issue = getDateIssue(row);
+            if (issue) {
+                suspectImages.push({ ...row, issue });
+            }
+        },
+        (err) => {
+            const auditError = err || rowError;
+            if (auditError) {
+                console.error("Error auditing dates:", auditError.message);
+                return res.status(500).json({ error: "Database error" });
+            }
+            res.json(suspectImages);
+        }
+    );
+});
+
 // Index existing files and start the watcher (called once the schema is ready)
 function startServer() {
     app.listen(PORT, async () => {

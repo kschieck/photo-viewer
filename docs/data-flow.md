@@ -43,6 +43,7 @@ lowercase, trimmed, `[a-z0-9-\s]` only, spaces → hyphens), `dateAdded`.
 | `DELETE /api/images/:id/tags` | remove one tag from an image | body `{ tag: string }` |
 | `GET /api/tags` | all distinct tags, most-used first | — |
 | `GET /api/images/no-tags` | images with zero tags | — |
+| `GET /api/images/date-audit` | images with a suspect `dateTaken`, each with an `issue`: `invalid-date`, `filename-not-parsed` (used mtime) or `filename-mismatch` | — |
 
 All list responses are raw JSON arrays of `images` rows (or derived shapes)
 — no envelope. The frontend serves thumbnails from
